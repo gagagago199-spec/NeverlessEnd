@@ -271,8 +271,9 @@ function transferPayload(guild, previous, current, options = {}) {
     .setColor(style.color)
     .setTitle('🏆 Neverless Hall of Fame — إشعار تغيير الرتب')
     .setDescription(description)
-    .addFields({ name: 'Neverless', value: '**' + numberOr(current.score) + '%**', inline: true })
     .setTimestamp();
+  if (Number(current.score) > 0) embed.addFields({ name: 'Neverless', value: '**' + numberOr(current.score) + '%**', inline: true });
+  else embed.addFields({ name: 'Neverless', value: 'تقييم الحساب قيد التحديث', inline: true });
   if (changed) embed.addFields({ name: 'صاحب الرتبة السابق', value: '<@' + previous.userId + '>', inline: true });
   if (builds.length) embed.addFields({
     name: 'أقوى 3 بيلدات',
@@ -301,14 +302,23 @@ async function announceTransfer(guild, previous, current, options = {}) {
   return message;
 }
 
-async function announceCurrentTopOnce(guild, userId, tag) {
+async function announceCurrentTopOnce(guild, userId, tag, options = {}) {
   // One-time owner-requested recovery. The role owner is independently validated
   // by the caller; the current Hall record must match before sending.
   if (!/^[A-Za-z0-9_-]{4,70}$/.test(String(tag || ''))) throw new Error('Invalid replay identifier');
   const state = await ensureState(guild);
-  if (!state.current?.userId || state.current.userId !== String(userId)) {
-    throw new Error('Refusing Top Neverless replay: actual role owner and Hall record do not agree');
+  const matchesSavedHall = state.current?.userId === String(userId);
+  if (!matchesSavedHall) {
+    // When the Enka/Akasha account scan is temporarily unavailable, verify the
+    // real Discord role holder before sending the requested recovery notice.
+    const role = roleStyle(guild).role;
+    const verified = role?.members?.has?.(String(userId));
+    if (!options.allowVerifiedRoleFallback || !verified) {
+      throw new Error('Refusing Top Neverless replay: actual role owner and Hall record do not agree');
+    }
+    console.warn('[genshin-hall] Saved Hall scores are not ready for current Top role holder ' + userId + '; announcing verified role without an unverified score.');
   }
+  const winner = matchesSavedHall ? state.current : { userId: String(userId), score: null, topBuilds: [] };
   const storage = dataChannel(guild);
   if (!storage?.messages?.fetch || !storage?.send) {
     throw new Error('Cannot replay safely without neverless-data persistence channel');
@@ -331,7 +341,7 @@ async function announceCurrentTopOnce(guild, userId, tag) {
     await storage.send(marker + existing.id);
     return { sent: false, alreadySent: true };
   }
-  const notice = await announceTransfer(guild, null, state.current, { replayTag: tag });
+  const notice = await announceTransfer(guild, null, winner, { replayTag: tag });
   await storage.send(marker + notice.id);
   return { sent: true, messageId: notice.id };
 }
