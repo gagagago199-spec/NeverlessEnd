@@ -306,8 +306,10 @@ async function announceCurrentTopOnce(guild, userId, tag, options = {}) {
   // One-time owner-requested recovery. The role owner is independently validated
   // by the caller; the current Hall record must match before sending.
   if (!/^[A-Za-z0-9_-]{4,70}$/.test(String(tag || ''))) throw new Error('Invalid replay identifier');
-  const state = await ensureState(guild);
-  const matchesSavedHall = state.current?.userId === String(userId);
+  // Role recovery must not wait for up to 5000 old Hall data messages to load.
+  // The verified Discord role itself is the authority for the one-time notice.
+  const state = options.allowVerifiedRoleFallback ? states.get(guild.id) : await ensureState(guild);
+  const matchesSavedHall = state?.current?.userId === String(userId);
   if (!matchesSavedHall) {
     // When the Enka/Akasha account scan is temporarily unavailable, verify the
     // real Discord role holder before sending the requested recovery notice.
