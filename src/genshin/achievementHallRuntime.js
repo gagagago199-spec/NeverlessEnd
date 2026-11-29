@@ -2,6 +2,7 @@
 
 const {
   recordTopNeverless,
+  announceCurrentTopOnce,
   handleHallOfFameMessage,
   handleNeverlessFlex,
   isHallCommand,
@@ -11,6 +12,9 @@ const { getAllLinkedUsers } = require('./accountStore');
 
 const NEVERLESS_ROLE = 'Top Neverless';
 const syncTimers = new Map();
+const replayTimers = new Map();
+const REPLAY_TAG = String(process.env.NEVERLESS_TOP_REANNOUNCE_TAG || '').trim();
+const GENERAL_CHAT_ID = process.env.TOP_NEVERLESS_ANNOUNCEMENT_CHANNEL_ID || '1537605789521543251';
 let installed = false;
 
 function stripBotMention(text, client) {
@@ -48,9 +52,12 @@ function roleMembershipChanged(oldMember, newMember) {
 }
 
 async function topRoleHolder(guild) {
-  await guild.members.fetch().catch(() => null);
   const role = guild.roles.cache.find((item) => item.name === NEVERLESS_ROLE) || null;
   if (!role) return null;
+  const cached = role.members.first?.() || [...role.members.values()][0] || null;
+  if (cached) return cached;
+  await guild.members.fetch().catch((error) =>
+    console.warn('[genshin-hall] Could not refresh guild members:', error.message));
   return role.members.first?.() || [...role.members.values()][0] || null;
 }
 
@@ -110,6 +117,37 @@ function scheduleRoleSync(guild, options = {}) {
   syncTimers.set(guild.id, timer);
 }
 
+async function runOneTimeAnnouncementReplay(guild, tag = REPLAY_TAG) {
+  if (!tag || !guild?.id) return false;
+  const target = guild.channels.cache.get(GENERAL_CHAT_ID)
+    || await guild.channels.fetch(GENERAL_CHAT_ID).catch(() => null);
+  if (!target || target.guild?.id !== guild.id) return false;
+  const holder = await topRoleHolder(guild);
+  if (!holder?.id) throw new Error('Top Neverless role has no verified current holder');
+  // Synchronize the Hall record without a second public message.
+  const synced = await syncFromTopRole(guild, { announce: false });
+  if (!synced) throw new Error('Could not synchronize current Top Neverless holder for replay');
+  const result = await announceCurrentTopOnce(guild, holder.id, tag);
+  console.log('[genshin-hall] One-time requested announcement replay result: guild=' + guild.id
+    + ' holder=' + holder.id + ' sent=' + Boolean(result.sent));
+  return Boolean(result.sent);
+}
+
+function scheduleOneTimeReplay(guild, attempt = 0) {
+  if (!REPLAY_TAG || !guild?.id || replayTimers.has(guild.id)) return;
+  const delay = attempt ? 45_000 : 35_000;
+  const timer = setTimeout(() => {
+    replayTimers.delete(guild.id);
+    runOneTimeAnnouncementReplay(guild).catch((error) => {
+      console.error('[genshin-hall] Requested Top Neverless replay failed (attempt '
+        + (attempt + 1) + '):', error.message);
+      if (attempt < 2) scheduleOneTimeReplay(guild, attempt + 1);
+    });
+  }, delay);
+  timer.unref?.();
+  replayTimers.set(guild.id, timer);
+}
+
 function hallMessageProxy(message, client) {
   const clean = stripBotMention(message.content, client);
   const channel = new Proxy(message.channel, {
@@ -149,10 +187,14 @@ function installAchievementHall(client) {
       // holder actually differs, so a normal restart stays silent while a missed
       // transfer is repaired and announced automatically.
       scheduleRoleSync(guild, { delay: 10_000, announce: true });
+      scheduleOneTimeReplay(guild);
     }
   });
 
-  client.on('guildCreate', (guild) => scheduleRoleSync(guild, { delay: 15_000, announce: false }));
+  client.on('guildCreate', (guild) => {
+    scheduleRoleSync(guild, { delay: 15_000, announce: false });
+    scheduleOneTimeReplay(guild);
+  });
 
   client.on('guildMemberUpdate', (oldMember, newMember) => {
     if (!roleMembershipChanged(oldMember, newMember)) return;
@@ -187,4 +229,5 @@ module.exports = {
   isAchievementHallCommand,
   roleMembershipChanged,
   stripBotMention,
+  runOneTimeAnnouncementReplay,
 };
