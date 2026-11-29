@@ -4,7 +4,7 @@ const { PermissionFlagsBits } = require('discord.js');
 const { getAllLinkedUsers } = require('./accountStore');
 const { fetchAccount } = require('./enkaClient');
 const { rateVisibleAccount } = require('./liveAccountRating');
-const { accountScoreFromRated } = require('./leaderboard');
+const { accountScoreFromRated, cacheNeverlessLeaderboardFromAchievements } = require('./leaderboard');
 const { recordTopNeverless } = require('./achievementHall');
 const { getCharacterNames } = require('./dataClient');
 
@@ -149,6 +149,10 @@ async function collectState(guild) {
       averageBuild: scored.topAverage,
     };
   });
+
+  // Publish the scores already computed for automatic Top roles to the public
+  // leaderboard. Ranking requests can return immediately without N more API calls.
+  cacheNeverlessLeaderboardFromAchievements(guild, accounts.filter(Boolean), users);
 
   const topByCharacter = new Map();
   const accountRows = [];
