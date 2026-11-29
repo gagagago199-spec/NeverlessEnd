@@ -126,8 +126,8 @@ async function runOneTimeAnnouncementReplay(guild, tag = REPLAY_TAG) {
   if (!holder?.id) throw new Error('Top Neverless role has no verified current holder');
   // Synchronize the Hall record without a second public message.
   const synced = await syncFromTopRole(guild, { announce: false });
-  if (!synced) throw new Error('Could not synchronize current Top Neverless holder for replay');
-  const result = await announceCurrentTopOnce(guild, holder.id, tag);
+  if (!synced) console.warn('[genshin-hall] Live role-to-Hall score sync not ready; checking the verified Discord Top role directly.');
+  const result = await announceCurrentTopOnce(guild, holder.id, tag, { allowVerifiedRoleFallback: true });
   console.log('[genshin-hall] One-time requested announcement replay result: guild=' + guild.id
     + ' holder=' + holder.id + ' sent=' + Boolean(result.sent));
   return Boolean(result.sent);
