@@ -33,7 +33,7 @@ async function main() {
     }),
   };
   const b = { ...a, iInfoId: 188002, sTitle: 'Another official article', dtStartTime: '2026-11-28 02:00:00' };
-  const c = { ...a, iInfoId: 188003, sTitle: 'Brand new announcement', dtStartTime: '2026-11-28 03:00:00' };
+  const c = { ...a, iInfoId: 188003, sTitle: 'Brand new announcement', dtStartTime: new Date().toISOString().slice(0, 19).replace('T', ' ') };
   const normalized = news.normalizePost(a);
   assert.equal(normalized.title, 'Version & Events');
   assert.equal(normalized.description, 'Official new update & rewards');
