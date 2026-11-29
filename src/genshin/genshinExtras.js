@@ -38,7 +38,7 @@ function isQuiz(text) {
 }
 
 function isFlexBuild(text) {
-  return /^(?:فلكس|فليكس|flex|flix)\s+(?:بيلد|build)\b/iu.test(String(text || '').trim());
+  return /^(?:فلكس|فليكس|flex|flix)\s+(?:بيلد(?=\s|$)|build\b)/iu.test(String(text || '').trim());
 }
 
 function isFinishedBuild(text) {
@@ -58,7 +58,7 @@ function isBottleneck(text) {
 }
 
 function isStatReview(text) {
-  return /^(?:قيم|قيّم)\s+(?:إحصائيات|احصائيات)\b/iu.test(String(text || '').trim())
+  return /^(?:قيم|قيّم)\s+(?:إحصائيات|احصائيات)(?=\s|$)/iu.test(String(text || '').trim())
     || /^rate\s+(?:the\s+)?stats\b/iu.test(String(text || '').trim());
 }
 
