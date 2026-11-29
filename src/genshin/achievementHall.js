@@ -1,12 +1,13 @@
 'use strict';
 
-const { EmbedBuilder } = require('discord.js');
+const { EmbedBuilder, PermissionFlagsBits } = require('discord.js');
 const { buildNeverlessLeaderboard, getCachedNeverlessLeaderboard } = require('./leaderboard');
 
 const DATA_CHANNEL_NAME = 'neverless-data';
 const RECORD_PREFIX = 'NLHOF1|';
 const NEVERLESS_ROLE = 'Top Neverless';
-const ANNOUNCEMENT_CHANNEL_ID = '1537605789521543251';
+const ANNOUNCEMENT_CHANNEL_ID = process.env.TOP_NEVERLESS_ANNOUNCEMENT_CHANNEL_ID || '1537605789521543251';
+const REPLAY_PREFIX = 'NLHOFREPLAY1|';
 const MAX_SCAN_MESSAGES = 5000;
 
 const states = new Map();
@@ -246,28 +247,93 @@ function roleStyle(guild) {
   return { role, color, icon };
 }
 
-async function announceTransfer(guild, previous, current) {
-  if (!current?.userId || !previous?.userId || previous.userId === current.userId) return;
+async function announcementChannel(guild) {
   const channel = guild.channels.cache.get(ANNOUNCEMENT_CHANNEL_ID)
-    || await guild.channels.fetch(ANNOUNCEMENT_CHANNEL_ID).catch(() => null);
-  if (!channel?.isSendable?.()) return;
+    || await guild.channels.fetch(ANNOUNCEMENT_CHANNEL_ID).catch((error) => {
+      console.error('[genshin-hall] Cannot fetch general announcement channel:', error.message);
+      return null;
+    });
+  if (!channel || channel.guild?.id !== guild.id || !channel.isSendable?.()) {
+    throw new Error('General announcement channel is missing or not sendable: ' + ANNOUNCEMENT_CHANNEL_ID);
+  }
+  return channel;
+}
+
+function transferPayload(guild, previous, current, options = {}) {
+  if (!current?.userId) throw new Error('Cannot announce Top Neverless without a winner.');
   const style = roleStyle(guild);
   const builds = safeTopBuilds(current.topBuilds);
+  const changed = Boolean(previous?.userId && previous.userId !== current.userId);
+  const description = changed
+    ? '<@' + current.userId + '> حصل على رتبة **Top Neverless** وانتزع المركز الأول من <@' + previous.userId + '>.'
+    : '<@' + current.userId + '> حصل على المركز الأول ورتبة **Top Neverless** في سيرفر Neverless.';
   const embed = new EmbedBuilder()
     .setColor(style.color)
-    .setTitle('🏆 Top Neverless — تحديث الترتيب')
-    .setDescription(`<@${current.userId}> أصبح الآن صاحب رتبة **Top Neverless** بعد تحديث ترتيب الحسابات.`)
-    .addFields(
-      { name: 'Neverless', value: `**${current.score}%**`, inline: true },
-      { name: 'الحامل السابق', value: `<@${previous.userId}>`, inline: true },
-    )
+    .setTitle('🏆 Neverless Hall of Fame — إشعار تغيير الرتب')
+    .setDescription(description)
+    .addFields({ name: 'Neverless', value: '**' + numberOr(current.score) + '%**', inline: true })
     .setTimestamp();
+  if (changed) embed.addFields({ name: 'صاحب الرتبة السابق', value: '<@' + previous.userId + '>', inline: true });
   if (builds.length) embed.addFields({
-    name: 'أقوى البيلدات',
-    value: builds.map((row) => `**${row.name}** ${row.score}%`).join(' • '),
+    name: 'أقوى 3 بيلدات',
+    value: builds.map((row) => '**' + row.name + '** ' + row.score + '%').join(' • '),
   });
   if (style.icon) embed.setThumbnail(style.icon);
-  await channel.send({ embeds: [embed], allowedMentions: { users: [current.userId] } }).catch(() => {});
+  if (options.replayTag) embed.setFooter({ text: 'Neverless Hall of Fame • Replay ' + options.replayTag });
+  return {
+    content: '@everyone\n🏆 **تحديث رتبة Top Neverless:** مبروك <@' + current.userId + '>!',
+    embeds: [embed],
+    allowedMentions: { parse: ['everyone'], users: [current.userId] },
+  };
+}
+
+async function announceTransfer(guild, previous, current, options = {}) {
+  if (!current?.userId || (previous?.userId && previous.userId === current.userId && !options.replayTag)) return null;
+  const channel = await announcementChannel(guild);
+  const member = guild.members.me || await guild.members.fetchMe().catch(() => null);
+  if (!member?.permissionsIn?.(channel)?.has?.(PermissionFlagsBits.MentionEveryone)) {
+    console.warn('[genshin-hall] Bot lacks MentionEveryone permission in general chat ' + channel.id
+      + '; announcement may not notify everyone.');
+  }
+  const message = await channel.send(transferPayload(guild, previous, current, options));
+  console.log('[genshin-hall] Top Neverless public announcement sent: guild=' + guild.id
+    + ' winner=' + current.userId + ' previous=' + (previous?.userId || 'none') + ' message=' + message.id);
+  return message;
+}
+
+async function announceCurrentTopOnce(guild, userId, tag) {
+  // One-time owner-requested recovery. The role owner is independently validated
+  // by the caller; the current Hall record must match before sending.
+  if (!/^[A-Za-z0-9_-]{4,70}$/.test(String(tag || ''))) throw new Error('Invalid replay identifier');
+  const state = await ensureState(guild);
+  if (!state.current?.userId || state.current.userId !== String(userId)) {
+    throw new Error('Refusing Top Neverless replay: actual role owner and Hall record do not agree');
+  }
+  const storage = dataChannel(guild);
+  if (!storage?.messages?.fetch || !storage?.send) {
+    throw new Error('Cannot replay safely without neverless-data persistence channel');
+  }
+  const marker = REPLAY_PREFIX + guild.id + '|' + tag + '|' + userId + '|';
+  // New records are appended, so bounded recent scans are sufficient for
+  // automatic reboots during this one-time recovery.
+  const history = await storage.messages.fetch({ limit: 100 });
+  if ([...history.values()].some((message) => message.content?.startsWith(marker))) {
+    console.log('[genshin-hall] One-time announcement already delivered for ' + tag);
+    return { sent: false, alreadySent: true };
+  }
+  const channel = await announcementChannel(guild);
+  const publicHistory = await channel.messages.fetch({ limit: 100 });
+  const ourId = guild.client?.user?.id || guild.members.me?.id;
+  const existing = [...publicHistory.values()].find((message) => message.author?.id === ourId
+    && message.embeds?.some((embed) => embed.footer?.text === 'Neverless Hall of Fame • Replay ' + tag)
+    && String(message.content).includes('<@' + userId + '>'));
+  if (existing) {
+    await storage.send(marker + existing.id);
+    return { sent: false, alreadySent: true };
+  }
+  const notice = await announceTransfer(guild, null, state.current, { replayTag: tag });
+  await storage.send(marker + notice.id);
+  return { sent: true, messageId: notice.id };
 }
 
 async function recordUnlocked(guild, winner, options = {}) {
@@ -289,6 +355,10 @@ async function recordUnlocked(guild, winner, options = {}) {
     state.current = { ...next, startedAt: now, peakScore: Math.max(next.score, numberOr(champion.peakScore)) };
     await persistChampion(guild, state, champion).catch(() => false);
     await persistCurrent(guild, state).catch(() => false);
+    if (options.announce !== false) {
+      await announceTransfer(guild, null, state.current).catch((error) =>
+        console.error('[genshin-hall] First Top Neverless announcement failed:', error));
+    }
     return { changed: false, seeded: true, current: state.current };
   }
 
@@ -346,7 +416,10 @@ async function recordUnlocked(guild, winner, options = {}) {
   state.current = { ...next, startedAt: now, peakScore: Math.max(next.score, numberOr(champion.peakScore)) };
   await persistChampion(guild, state, champion).catch(() => false);
   await persistCurrent(guild, state).catch(() => false);
-  if (options.announce !== false) await announceTransfer(guild, previous, state.current);
+  if (options.announce !== false) {
+    await announceTransfer(guild, previous, state.current).catch((error) =>
+      console.error('[genshin-hall] Top Neverless transfer announcement failed:', error));
+  }
   return { changed: true, previous, current: state.current };
 }
 
@@ -469,6 +542,9 @@ async function handleNeverlessFlex(message, lang = 'ar') {
 
 module.exports = {
   recordTopNeverless,
+  announceTransfer,
+  announceCurrentTopOnce,
+  transferPayload,
   handleHallOfFameMessage,
   handleNeverlessFlex,
   isHallCommand,
