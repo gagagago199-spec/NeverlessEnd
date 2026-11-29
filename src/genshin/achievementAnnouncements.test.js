@@ -97,6 +97,24 @@ async function main() {
   assert.equal(duplicate.alreadySent, true);
   assert.equal(posts.length, 3, 'Restart/retry must not ping @everyone twice');
 
+  // Sometimes a member receives the Top role while Enka/Akasha scores have not
+  // finished syncing. The owner-requested replay can use a verified role owner
+  // without inventing a percentage; it must still reject unverified users.
+  await assert.rejects(() => announceCurrentTopOnce(guild, alice.discordUserId,
+    'once-20261129-role-repair', { allowVerifiedRoleFallback: true }));
+  guild.roles.cache.set('top', {
+    name: 'Top Neverless',
+    members: new Map([[alice.discordUserId, { id: alice.discordUserId }]]),
+  });
+  const verifiedRole = await announceCurrentTopOnce(guild, alice.discordUserId,
+    'once-20261129-role-repair', { allowVerifiedRoleFallback: true });
+  assert.equal(verifiedRole.sent, true);
+  assert.equal(posts.length, 4);
+  assert.equal(posts[3].embeds[0].fields.find((item) => item.name === 'Neverless').value,
+    'تقييم الحساب قيد التحديث');
+  assert.equal(posts[3].allowedMentions.parse[0], 'everyone');
+
+
   // Ensure every new public notice includes the exact Discord ping permissions.
   const payload = transferPayload(guild, null, { userId: bob.discordUserId, score: 96 });
   assert.deepEqual(payload.allowedMentions, { parse: ['everyone'], users: [bob.discordUserId] });
