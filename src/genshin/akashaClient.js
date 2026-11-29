@@ -4,6 +4,7 @@ const CACHE_TTL = 75 * 1000;
 const API_BASE = 'https://akasha.cv/api';
 const userCache = new Map();
 const htmlCache = new Map();
+const profileHtmlCache = new Map(); // Share one Akasha profile request across all showcased characters.
 
 function normalize(value) {
   return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -73,28 +74,44 @@ async function fetchUserRows(uid, options = {}) {
   return rows;
 }
 
+async function fetchProfilePlain(uid, forceRefresh = false) {
+  const id = String(uid);
+  if (forceRefresh) profileHtmlCache.delete(id);
+  const old = profileHtmlCache.get(id);
+  if (old?.expiresAt > Date.now()) return old.promise;
+  const promise = (async () => {
+    const response = await fetch('https://akasha.cv/profile/' + encodeURIComponent(id), {
+      headers: {
+        'user-agent': 'Mozilla/5.0 NeverlessBot/11.0',
+        accept: 'text/html,application/xhtml+xml',
+      },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok) return null;
+    const html = await response.text();
+    return html
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ');
+  })();
+  profileHtmlCache.set(id, { promise, expiresAt: Date.now() + CACHE_TTL });
+  try { return await promise; }
+  catch (error) {
+    if (profileHtmlCache.get(id)?.promise === promise) profileHtmlCache.delete(id);
+    throw error;
+  }
+}
+
 async function fetchFromHtml(uid, characterName, options = {}) {
-  const key = `${uid}:${String(characterName).toLowerCase()}`;
+  const key = String(uid) + ':' + String(characterName).toLowerCase();
   if (options.forceRefresh) htmlCache.delete(key);
   const cached = htmlCache.get(key);
   if (!options.forceRefresh && cached?.expiresAt > Date.now()) return cached.value;
-
-  const response = await fetch(`https://akasha.cv/profile/${encodeURIComponent(uid)}`, {
-    headers: {
-      'user-agent': 'Mozilla/5.0 NeverlessBot/11.0',
-      accept: 'text/html,application/xhtml+xml',
-    },
-    signal: AbortSignal.timeout(7000),
-  });
-  if (!response.ok) return null;
-  const html = await response.text();
-  const plain = html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ');
+  const plain = await fetchProfilePlain(uid, Boolean(options.forceRefresh));
+  if (!plain) return null;
   const escaped = escapeRegex(characterName);
-  const windows = [...plain.matchAll(new RegExp(`${escaped}.{0,1800}`, 'ig'))].map((match) => match[0]);
+  const windows = [...plain.matchAll(new RegExp(escaped + '.{0,1800}', 'ig'))].map((match) => match[0]);
   const percentages = [];
   for (const window of windows) {
     for (const match of window.matchAll(/top\s*<?\s*(\d+(?:\.\d+)?)%/ig)) {
@@ -137,6 +154,7 @@ async function fetchAkashaPercentile(uid, characterName, options = {}) {
 
 function clearAkashaCache(uid, characterName = null) {
   userCache.delete(String(uid));
+  profileHtmlCache.delete(String(uid));
   const prefix = `${uid}:`;
   if (characterName) htmlCache.delete(`${uid}:${String(characterName).toLowerCase()}`);
   else for (const key of htmlCache.keys()) if (key.startsWith(prefix)) htmlCache.delete(key);
