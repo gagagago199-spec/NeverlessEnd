@@ -5,8 +5,9 @@ const { fetchAccount } = require('./enkaClient');
 const { rateCurrentCharacter, rateVisibleAccount } = require('./liveAccountRating');
 const { formatStat } = require('./statProfile');
 
-const CACHE_TTL = 90 * 1000;
+const CACHE_TTL = 10 * 60 * 1000;
 const cache = new Map();
+const accountBuilds = new Map(); // A single leaderboard request per guild at a time.
 
 function key(value) {
   return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -155,29 +156,85 @@ async function buildAccountScore(link, options = {}) {
     averageBuild: scored.topAverage,
     ratedCount: rated.length,
     visibleCount: current.visibleCount,
-    topBuilds: scored.topBuilds,
+    // The board, roles and Hall only use these fields. Keeping full character,
+    // guide and artifact objects for every guild member causes heap pressure.
+    topBuilds: scored.topBuilds.map((row) => ({
+      name: row.name, score: row.score,
+      rankingScore: row.rankingScore ?? row.evaluation?.rankingScore ?? row.score,
+      akasha: row.akasha, artifactQuality: row.artifactQuality,
+    })),
   };
 }
 
-async function buildNeverlessLeaderboard(guild) {
-  const cacheKey = `${guild.id}:account`;
-
-  // Always refresh on the explicit ranking command. The completed result is still
-  // cached so profile can reuse the latest board without rebuilding it.
-  const users = await linkedGuildUsers(guild);
-  // Neverless ranking must consider every linked member. Limiting this list can
-  // award Top Neverless to a member who is then missing from the visible board/Hall.
-  const rows = await mapLimit(users, 2, (link) => buildAccountScore(link, { forceRefresh: true }));
-  const clean = rows.filter(Boolean).sort((a, b) => b.accountScore - a.accountScore || b.averageBuild - a.averageBuild);
-  const value = { rows: clean };
-  cache.set(cacheKey, { value, expiresAt: Date.now() + CACHE_TTL });
+function cacheNeverlessLeaderboard(guild, board) {
+  if (!guild?.id || !Array.isArray(board?.rows)) return;
+  const value = { ...board, updatedAt: Date.now() };
+  cache.set(guild.id + ':account', { value, expiresAt: Date.now() + CACHE_TTL });
   return value;
 }
 
-function getCachedNeverlessLeaderboard(guild) {
+function cacheNeverlessLeaderboardFromAchievements(guild, accounts, users) {
+  // Automatic achievement synchronization already rates all linked users.
+  // Reuse those *same* ratings for the public leaderboard instead of forcing
+  // a second expensive Enka/Akasha refresh when the ranking command is sent.
+  if (!guild?.id || !Array.isArray(accounts) || !Array.isArray(users)) return null;
+  const names = new Map(users.map((link) => [String(link.discordUserId), link.displayName]));
+  const valid = accounts.filter((row) => row && row.accountScore > 0);
+  const rows = valid.map((row) => {
+    const scored = accountScoreFromRated(row.rated || []);
+    return {
+      discordUserId: row.discordUserId,
+      displayName: names.get(String(row.discordUserId)) || String(row.discordUserId),
+      uid: row.uid,
+      accountScore: scored.accountScore,
+      averageBuild: scored.topAverage,
+      ratedCount: (row.rated || []).length,
+      topBuilds: scored.topBuilds.map((item) => ({
+        name: item.name, score: item.score,
+        rankingScore: item.rankingScore ?? item.evaluation?.rankingScore ?? item.score,
+        akasha: item.akasha, artifactQuality: item.artifactQuality,
+      })),
+    };
+  }).sort((a, b) => b.accountScore - a.accountScore || b.averageBuild - a.averageBuild);
+  return cacheNeverlessLeaderboard(guild, {
+    rows, source: 'achievement-sync',
+    attempted: users.length, succeeded: valid.length,
+  });
+}
+
+function getCachedNeverlessLeaderboard(guild, options = {}) {
   if (!guild?.id) return null;
-  const cached = cache.get(`${guild.id}:account`);
-  return cached?.expiresAt > Date.now() ? cached.value : null;
+  const saved = cache.get(String(guild.id) + ':account');
+  if (!saved || (!options.allowStale && saved.expiresAt <= Date.now())) return null;
+  return saved.value;
+}
+
+function buildNeverlessLeaderboard(guild, options = {}) {
+  if (!guild?.id) return Promise.reject(new Error('A Discord guild is required'));
+  const id = String(guild.id);
+  const cached = getCachedNeverlessLeaderboard(guild);
+  if (!options.forceRefresh && cached) return Promise.resolve(cached);
+  if (accountBuilds.has(id)) return accountBuilds.get(id);
+
+  const task = (async () => {
+    const users = await linkedGuildUsers(guild);
+    // The same rated build formula is used for rankings and achievement roles.
+    // Do not bypass all Enka/Akasha caches on every leaderboard request.
+    const rows = await mapLimit(users, 3, (link) =>
+      buildAccountScore(link, { forceRefresh: Boolean(options.forceRefresh) }));
+    const clean = rows.filter(Boolean).sort((a, b) =>
+      b.accountScore - a.accountScore || b.averageBuild - a.averageBuild);
+    return cacheNeverlessLeaderboard(guild, {
+      rows: clean, source: 'live-showcase',
+      attempted: users.length, succeeded: clean.length,
+    });
+  })();
+
+  const pending = task.finally(() => {
+    if (accountBuilds.get(id) === pending) accountBuilds.delete(id);
+  });
+  accountBuilds.set(id, pending);
+  return pending;
 }
 
 function formatCharacterLeaderboard(board, lang = 'ar') {
@@ -212,6 +269,7 @@ module.exports = {
   buildCharacterLeaderboard,
   buildNeverlessLeaderboard,
   getCachedNeverlessLeaderboard,
+  cacheNeverlessLeaderboardFromAchievements,
   formatCharacterLeaderboard,
   formatNeverlessLeaderboard,
   clearLeaderboardCache,
