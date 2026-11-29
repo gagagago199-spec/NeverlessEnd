@@ -11,6 +11,7 @@ const { findTeamRotation } = require('./kqmClient');
 const {
   buildCharacterLeaderboard,
   buildNeverlessLeaderboard,
+  getCachedNeverlessLeaderboard,
   formatCharacterLeaderboard,
   formatNeverlessLeaderboard,
 } = require('./leaderboard');
@@ -217,8 +218,56 @@ async function handleTeamCombo(message, text, lang) {
 
 async function handleLeaderboard(message, text, lang) {
   if (/neverless|نيفرلس|الحسابات|accounts?/iu.test(text)) {
-    const board = await buildNeverlessLeaderboard(message.guild);
-    await send(message, formatNeverlessLeaderboard(board, lang));
+    const cached = getCachedNeverlessLeaderboard(message.guild, { allowStale: true });
+    const age = cached?.updatedAt ? Date.now() - cached.updatedAt : Infinity;
+    const note = lang === 'ar'
+      ? '\n\n*هذه آخر نتيجة محفوظة؛ جاري تحديث الـShowcase للتأكد من الترتيب.*'
+      : '\n\n*Last saved result; checking live Showcases for an updated ranking.*';
+    const initial = cached
+      ? formatNeverlessLeaderboard(cached, lang) + (age < 10 * 60_000 ? '' : note)
+      : lang === 'ar'
+        ? '⏳ جاري حساب **ترتيب Neverless** من حسابات الأعضاء المربوطة. راح يتحدث هذا الرد عند اكتمال التقييم.'
+        : '⏳ Calculating the **Neverless leaderboard** from linked accounts. This reply updates after evaluation.';
+    const reply = await message.channel.send({
+      content: initial.slice(0, 1990),
+      allowedMentions: { users: [], repliedUser: false },
+    });
+    if (cached && age < 10 * 60_000) return true;
+
+    let timer;
+    try {
+      const result = await Promise.race([
+        buildNeverlessLeaderboard(message.guild).then((board) => ({ board })),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ timeout: true }), 90_000);
+          timer.unref?.();
+        }),
+      ]);
+      if (result.timeout) {
+        const timeoutText = lang === 'ar'
+          ? '\n\n⏳ تحديث بقية الحسابات يأخذ وقتاً بسبب Enka/Akasha. تقدر تعيد الأمر لاحقاً؛ ما راح يبدأ تقييم مكرر.'
+          : '\n\n⏳ More accounts are still being checked via Enka/Akasha. Retry later; the active scan will be reused.';
+        await reply.edit({ content: ((cached ? formatNeverlessLeaderboard(cached, lang) : initial) + timeoutText).slice(0, 1990),
+          allowedMentions: { users: [], repliedUser: false } });
+      } else {
+        const board = result.board;
+        const partial = Number(board.attempted) > Number(board.succeeded);
+        const warning = partial ? (lang === 'ar'
+          ? '\n\n*ملاحظة: بعض الحسابات غير متاحة من Enka، والنتيجة تشمل الحسابات التي أمكن تقييمها فقط.*'
+          : '\n\n*Some accounts could not be rated via Enka; only available accounts are included.*') : '';
+        await reply.edit({ content: (formatNeverlessLeaderboard(board, lang) + warning).slice(0, 1990),
+          allowedMentions: { users: [], repliedUser: false } });
+      }
+    } catch (error) {
+      console.error('[genshin-leaderboard] Ranking request failed:', error);
+      const messageText = lang === 'ar'
+        ? 'تعذر تحديث ترتيب Neverless الآن بسبب مشكلة في قراءة بيانات الحسابات. جرّب مرة ثانية.'
+        : 'Could not update Neverless account ranking. Please retry later.';
+      await reply.edit({ content: (cached ? formatNeverlessLeaderboard(cached, lang) + '\n\n' : '') + messageText,
+        allowedMentions: { users: [], repliedUser: false } }).catch(() => {});
+    } finally {
+      clearTimeout(timer);
+    }
     return true;
   }
   const characterName = await resolveCharacter(text);
