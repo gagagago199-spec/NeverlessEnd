@@ -72,30 +72,37 @@ async function main() {
   };
   const first = await recordTopNeverless(guild, alice, { announce: true });
   assert.equal(first.seeded, true);
-  assert.equal(posts.length, 1, 'First winner must be announced even without a previous winner');
-  assert.equal(posts[0].allowedMentions.parse[0], 'everyone');
-  assert.match(posts[0].content, /@everyone/);
-  assert.match(posts[0].embeds[0].description, /1537111111111111111/);
-  assert.doesNotMatch(JSON.stringify(posts[0].embeds[0]), /صاحب الرتبة السابق/);
+  assert.equal(posts.length, 0, 'First startup Hall seed must not announce to the whole server');
 
   const transfer = await recordTopNeverless(guild, bob, { announce: true });
   assert.equal(transfer.changed, true);
-  assert.equal(posts.length, 2);
-  assert.match(posts[1].embeds[0].description, /1537111111111111111/);
-  assert.match(posts[1].embeds[0].description, /1537222222222222222/);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].embeds[0].description, /1537111111111111111/);
+  assert.match(posts[0].embeds[0].description, /1537222222222222222/);
+  assert.doesNotMatch(posts[0].content, /@everyone/);
+  assert.deepEqual(posts[0].allowedMentions, { parse: [], users: [bob.discordUserId] });
   const same = await recordTopNeverless(guild, bob, { announce: true });
   assert.equal(same.changed, false);
-  assert.equal(posts.length, 2, 'Ordinary updates should not create repeat announcements');
+  assert.equal(posts.length, 1, 'Ordinary updates should not create repeat announcements');
+
+  // Recreate Hall module state as if the bot restarted; the saved owner must
+  // be restored without sending an announcement.
+  delete require.cache[require.resolve('./achievementHall')];
+  const restartedHall = require('./achievementHall');
+  const rebootSync = await restartedHall.recordTopNeverless(guild, bob, { announce: true });
+  assert.equal(rebootSync.changed, false);
+  assert.equal(posts.length, 1, 'Restarted bot must not announce the same Top role again');
 
   await assert.rejects(() => announceCurrentTopOnce(guild, alice.discordUserId, 'once-20261129'));
   const replay = await announceCurrentTopOnce(guild, bob.discordUserId, 'once-20261129');
   assert.equal(replay.sent, true);
-  assert.equal(posts.length, 3);
-  assert.match(posts[2].embeds[0].footer.text, /Replay once-20261129/);
+  assert.equal(posts.length, 2);
+  assert.match(posts[1].embeds[0].footer.text, /Replay once-20261129/);
+  assert.doesNotMatch(posts[1].content, /@everyone/);
   assert.ok([...saved.values()].some((message) => message.content.includes('NLHOFREPLAY1|')));
   const duplicate = await announceCurrentTopOnce(guild, bob.discordUserId, 'once-20261129');
   assert.equal(duplicate.alreadySent, true);
-  assert.equal(posts.length, 3, 'Restart/retry must not ping @everyone twice');
+  assert.equal(posts.length, 2, 'Explicit manual replay must be idempotent');
 
   // Sometimes a member receives the Top role while Enka/Akasha scores have not
   // finished syncing. The owner-requested replay can use a verified role owner
@@ -109,15 +116,38 @@ async function main() {
   const verifiedRole = await announceCurrentTopOnce(guild, alice.discordUserId,
     'once-20261129-role-repair', { allowVerifiedRoleFallback: true });
   assert.equal(verifiedRole.sent, true);
-  assert.equal(posts.length, 4);
-  assert.equal(posts[3].embeds[0].fields.find((item) => item.name === 'Neverless').value,
+  assert.equal(posts.length, 3);
+  assert.equal(posts[2].embeds[0].fields.find((item) => item.name === 'Neverless').value,
     'تقييم الحساب قيد التحديث');
-  assert.equal(posts[3].allowedMentions.parse[0], 'everyone');
+  assert.deepEqual(posts[2].allowedMentions, { parse: [], users: [alice.discordUserId] });
 
 
-  // Ensure every new public notice includes the exact Discord ping permissions.
+  // Exactly one winner mention, and never a ping for everyone or a role.
   const payload = transferPayload(guild, null, { userId: bob.discordUserId, score: 96 });
-  assert.deepEqual(payload.allowedMentions, { parse: ['everyone'], users: [bob.discordUserId] });
-  console.log('Top Neverless first-winner, transfer and one-time @everyone replay tests passed');
+  assert.deepEqual(payload.allowedMentions, { parse: [], users: [bob.discordUserId] });
+  assert.doesNotMatch(payload.content, /@everyone|@here/);
+  assert.ok(posts.every((post) => !post.content.includes('@everyone') &&
+    post.allowedMentions.parse.length === 0));
+
+  // A bot restart must schedule only silent reconciliation, never an
+  // automatic replay even when NEVERLESS_TOP_REANNOUNCE_TAG is configured.
+  const { EventEmitter } = require('node:events');
+  const { installAchievementHall } = require('./achievementHallRuntime');
+  const bot = new EventEmitter();
+  bot.guilds = { cache: new Map([[guild.id, guild]]) };
+  const oldSetTimeout = global.setTimeout;
+  const scheduled = [];
+  try {
+    global.setTimeout = (callback, delay) => {
+      scheduled.push(delay);
+      return { unref() {} };
+    };
+    installAchievementHall(bot);
+    bot.emit('ready');
+    assert.deepEqual(scheduled, [10000], 'Startup must only schedule silent Hall sync, not replay');
+  } finally {
+    global.setTimeout = oldSetTimeout;
+  }
+  console.log('Top Neverless transfer/no-everyone/restart silence tests passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });
