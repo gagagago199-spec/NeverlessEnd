@@ -9,6 +9,7 @@ const {
 } = require('./achievementHall');
 const { buildNeverlessLeaderboard, getCachedNeverlessLeaderboard, buildAccountScore } = require('./leaderboard');
 const { getAllLinkedUsers } = require('./accountStore');
+const { hasCompletedInitialAchievementSync } = require('./achievementRoles');
 
 const NEVERLESS_ROLE = 'Top Neverless';
 const syncTimers = new Map();
@@ -187,8 +188,10 @@ function installAchievementHall(client) {
 
   client.on('guildMemberUpdate', (oldMember, newMember) => {
     if (!roleMembershipChanged(oldMember, newMember)) return;
-    // Achievement transfer removes the old owner and then adds the new owner. Debounce both events.
-    scheduleRoleSync(newMember.guild, { delay: 2500, announce: true });
+    // Startup role restoration is silent. A genuine post-startup transfer
+    // can still announce after the initial sync completes.
+    scheduleRoleSync(newMember.guild, { delay: 2500,
+      announce: hasCompletedInitialAchievementSync(newMember.guild) });
   });
 
   client.on('messageCreate', (message) => {
