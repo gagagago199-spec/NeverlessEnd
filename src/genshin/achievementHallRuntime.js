@@ -56,9 +56,16 @@ async function topRoleHolder(guild) {
   if (!role) return null;
   const cached = role.members.first?.() || [...role.members.values()][0] || null;
   if (cached) return cached;
-  await guild.members.fetch().catch((error) =>
-    console.warn('[genshin-hall] Could not refresh guild members:', error.message));
-  return role.members.first?.() || [...role.members.values()][0] || null;
+  // Fetch only members who linked a Genshin UID. Fetching the entire guild
+  // loads thousands of Discord Member objects into RAM and can OOM the bot.
+  const linked = getAllLinkedUsers();
+  for (let i = 0; i < linked.length; i += 8) {
+    const batch = await Promise.all(linked.slice(i, i + 8).map((link) =>
+      guild.members.fetch(String(link.discordUserId)).catch(() => null)));
+    const holder = batch.find((member) => member?.roles?.cache?.has?.(role.id));
+    if (holder) return holder;
+  }
+  return null;
 }
 
 async function boardRowForHolder(guild, userId) {
