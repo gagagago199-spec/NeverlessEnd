@@ -17,6 +17,7 @@ const PERIODIC_REFRESH_MS = 60 * 60 * 1000;
 const scheduled = new Map();
 const refreshQueues = new Map();
 const lastRefresh = new Map();
+const initializedGuilds = new Set(); // No Top announcement during first sync after boot.
 let installed = false;
 
 function topPercent(value) {
@@ -211,14 +212,21 @@ async function refreshAchievementRolesUnlocked(guild) {
   // transaction as the role change. The guildMemberUpdate listener remains a
   // fallback, but this makes the role, leaderboard record and announcement deterministic.
   if (neverlessSynced) {
-    await recordTopNeverless(guild, state.accountWinner || null, { announce: true }).catch((error) => {
+    await recordTopNeverless(guild, state.accountWinner || null, {
+      announce: initializedGuilds.has(guild.id),
+    }).catch((error) => {
       console.warn(`[genshin-achievements] Could not sync Top Neverless Hall record: ${error.message}`);
     });
   }
 
+  initializedGuilds.add(guild.id);
   lastRefresh.set(guild.id, Date.now());
   console.log(`[genshin-achievements] Refreshed ${characterRows.length} character Top roles in ${guild.name}.`);
   return true;
+}
+
+function hasCompletedInitialAchievementSync(guild) {
+  return Boolean(guild?.id && initializedGuilds.has(guild.id));
 }
 
 function refreshAchievementRoles(guild, options = {}) {
@@ -313,6 +321,7 @@ function installAchievementRoles(client) {
 
 module.exports = {
   installAchievementRoles,
+  hasCompletedInitialAchievementSync,
   refreshAchievementRoles,
   scheduleAchievementRefresh,
   syncCharacterAchievement,
