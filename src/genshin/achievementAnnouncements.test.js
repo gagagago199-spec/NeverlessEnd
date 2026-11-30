@@ -32,7 +32,7 @@ function fakeGuild(guildId) {
     isTextBased() { return true; },
     messages: {
       async fetch(id) {
-        if (typeof id === 'object') return new Map(saved);
+        if (typeof id === 'object') return saved; // Fake Discord Collection exposes last()
         return saved.get(id) || null;
       },
     },
