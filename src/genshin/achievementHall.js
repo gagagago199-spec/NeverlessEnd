@@ -1,6 +1,6 @@
 'use strict';
 
-const { EmbedBuilder, PermissionFlagsBits } = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
 const { buildNeverlessLeaderboard, getCachedNeverlessLeaderboard } = require('./leaderboard');
 
 const DATA_CHANNEL_NAME = 'neverless-data';
@@ -282,20 +282,16 @@ function transferPayload(guild, previous, current, options = {}) {
   if (style.icon) embed.setThumbnail(style.icon);
   if (options.replayTag) embed.setFooter({ text: 'Neverless Hall of Fame • Replay ' + options.replayTag });
   return {
-    content: '@everyone\n🏆 **تحديث رتبة Top Neverless:** مبروك <@' + current.userId + '>!',
+    content: '🏆 **تحديث رتبة Top Neverless:** مبروك <@' + current.userId + '>!',
     embeds: [embed],
-    allowedMentions: { parse: ['everyone'], users: [current.userId] },
+    allowedMentions: { parse: [], users: [current.userId] },
   };
 }
 
 async function announceTransfer(guild, previous, current, options = {}) {
   if (!current?.userId || (previous?.userId && previous.userId === current.userId && !options.replayTag)) return null;
   const channel = await announcementChannel(guild);
-  const member = guild.members.me || await guild.members.fetchMe().catch(() => null);
-  if (!member?.permissionsIn?.(channel)?.has?.(PermissionFlagsBits.MentionEveryone)) {
-    console.warn('[genshin-hall] Bot lacks MentionEveryone permission in general chat ' + channel.id
-      + '; announcement may not notify everyone.');
-  }
+  // Only the member who earned Top Neverless is pinged; never ping @everyone.
   const message = await channel.send(transferPayload(guild, previous, current, options));
   console.log('[genshin-hall] Top Neverless public announcement sent: guild=' + guild.id
     + ' winner=' + current.userId + ' previous=' + (previous?.userId || 'none') + ' message=' + message.id);
@@ -367,10 +363,9 @@ async function recordUnlocked(guild, winner, options = {}) {
     state.current = { ...next, startedAt: now, peakScore: Math.max(next.score, numberOr(champion.peakScore)) };
     await persistChampion(guild, state, champion).catch(() => false);
     await persistCurrent(guild, state).catch(() => false);
-    if (options.announce !== false) {
-      await announceTransfer(guild, null, state.current).catch((error) =>
-        console.error('[genshin-hall] First Top Neverless announcement failed:', error));
-    }
+    // A missing Hall record is an initialization/recovery, not a verified
+    // transfer. Never announce the current holder during startup or restart.
+    // Only a real change from one known holder to another sends a notice.
     return { changed: false, seeded: true, current: state.current };
   }
 
