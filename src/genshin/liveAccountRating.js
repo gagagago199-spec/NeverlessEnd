@@ -136,7 +136,14 @@ async function rateVisibleAccount(uid, account, options = {}) {
     unratedNames: candidates.map((row) => row.snapshot.name).filter((name) => !ratedNames.has(name.toLowerCase())),
     signature,
   };
+  // Cached ratings include full Enka characters, snapshots, guides and artifacts.
+  // Evict completed/expired entries to stop memory growth across users.
+  for (const [id, entry] of cache) {
+    if (entry.expiresAt <= Date.now()) cache.delete(id);
+  }
+  cache.delete(cacheKey);
   cache.set(cacheKey, { signature, value, expiresAt: Date.now() + CACHE_TTL });
+  while (cache.size > 24) cache.delete(cache.keys().next().value);
   return value;
 }
 
