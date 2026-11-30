@@ -192,7 +192,8 @@ async function cleanupStaleCharacterRoles(guild, activeNames) {
 
 async function refreshAchievementRolesUnlocked(guild) {
   if (!guild) return false;
-  await guild.members.fetch().catch(() => null);
+  // collectState already fetches linked members individually. A full member
+  // fetch here was caching the whole Discord guild at startup, exhausting heap.
   const state = await collectState(guild);
 
   const characterRows = [...state.topByCharacter.values()];
@@ -227,7 +228,10 @@ function refreshAchievementRoles(guild, options = {}) {
     return Promise.resolve(false);
   }
 
-  const previous = refreshQueues.get(guild.id) || Promise.resolve();
+  // Two startup triggers can arrive before the first scan completes.
+  // Coalesce them so Enka/Akasha and role updates never run twice in parallel.
+  if (refreshQueues.has(guild.id)) return refreshQueues.get(guild.id);
+  const previous = Promise.resolve();
   const task = previous.catch(() => {}).then(() => refreshAchievementRolesUnlocked(guild));
   const queued = task.finally(() => {
     if (refreshQueues.get(guild.id) === queued) refreshQueues.delete(guild.id);
