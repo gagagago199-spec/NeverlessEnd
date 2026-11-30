@@ -8,6 +8,8 @@ const {
 function fakeGuild(guildId) {
   const posts = [];
   const saved = new Map();
+  // Discord's Collection supports last(); a bare Map does not.
+  saved.last = () => [...saved.values()].at(-1) || null;
   const generalId = '1537605789521543251';
   const main = {
     id: generalId, guild: null,
