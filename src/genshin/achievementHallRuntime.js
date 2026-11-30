@@ -12,7 +12,6 @@ const { getAllLinkedUsers } = require('./accountStore');
 
 const NEVERLESS_ROLE = 'Top Neverless';
 const syncTimers = new Map();
-const replayTimers = new Map();
 const REPLAY_TAG = String(process.env.NEVERLESS_TOP_REANNOUNCE_TAG || '').trim();
 const GENERAL_CHAT_ID = process.env.TOP_NEVERLESS_ANNOUNCEMENT_CHANNEL_ID || '1537605789521543251';
 let installed = false;
@@ -100,8 +99,9 @@ async function syncFromTopRole(guild, options = {}) {
   if (!guild?.id) return false;
   const holder = await topRoleHolder(guild);
   if (!holder) {
-    await recordTopNeverless(guild, null, { announce: false });
-    return true;
+    // The owner may be temporarily absent while Top Neverless is being
+    // transferred. Do not clear the previous holder on a transient gap.
+    return false;
   }
 
   const row = await boardRowForHolder(guild, holder.id);
@@ -140,21 +140,6 @@ async function runOneTimeAnnouncementReplay(guild, tag = REPLAY_TAG) {
   return Boolean(result.sent);
 }
 
-function scheduleOneTimeReplay(guild, attempt = 0) {
-  if (!REPLAY_TAG || !guild?.id || replayTimers.has(guild.id)) return;
-  const delay = attempt ? 45_000 : 35_000;
-  const timer = setTimeout(() => {
-    replayTimers.delete(guild.id);
-    runOneTimeAnnouncementReplay(guild).catch((error) => {
-      console.error('[genshin-hall] Requested Top Neverless replay failed (attempt '
-        + (attempt + 1) + '):', error.message);
-      if (attempt < 2) scheduleOneTimeReplay(guild, attempt + 1);
-    });
-  }, delay);
-  timer.unref?.();
-  replayTimers.set(guild.id, timer);
-}
-
 function hallMessageProxy(message, client) {
   const clean = stripBotMention(message.content, client);
   const channel = new Proxy(message.channel, {
@@ -190,17 +175,14 @@ function installAchievementHall(client) {
 
   client.once('ready', () => {
     for (const guild of client.guilds.cache.values()) {
-      // Reconcile after restart. recordTopNeverless only announces when the persisted
-      // holder actually differs, so a normal restart stays silent while a missed
-      // transfer is repaired and announced automatically.
-      scheduleRoleSync(guild, { delay: 10_000, announce: true });
-      scheduleOneTimeReplay(guild);
+      // Startup is reconciliation only. Never send a public announcement when
+      // the bot restarts, even if the stored Hall state is not yet available.
+      scheduleRoleSync(guild, { delay: 10_000, announce: false });
     }
   });
 
   client.on('guildCreate', (guild) => {
     scheduleRoleSync(guild, { delay: 15_000, announce: false });
-    scheduleOneTimeReplay(guild);
   });
 
   client.on('guildMemberUpdate', (oldMember, newMember) => {
