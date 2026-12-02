@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const { getGuideByText } = require('./guides');
 const { fetchGame8Guide } = require('./game8Client');
 const { fetchGame8TeamGroups, dedupeTeams } = require('./teamGroupClient');
@@ -191,7 +193,7 @@ async function getGuide(name) {
   // This touches stats/main-stat guidance only; teams, weapons and other systems stay intact.
   value = validateGuide(applyDefaultBuildLogic(value));
 
-  cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(cache, key, { value, expiresAt: Date.now() + CACHE_TTL }, 24);
   return value;
 }
 
