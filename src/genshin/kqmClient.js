@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const cheerio = require('cheerio');
 const { getCharacterNames } = require('./dataClient');
 
@@ -21,7 +23,7 @@ async function fetchHtml(url) {
   });
   if (!response.ok) throw new Error(`KQM HTTP ${response.status}`);
   const html = await response.text();
-  pageCache.set(url, { html, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(pageCache, url, { html, expiresAt: Date.now() + CACHE_TTL }, 8);
   return html;
 }
 
