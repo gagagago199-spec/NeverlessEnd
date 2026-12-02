@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const { getAllLinkedUsers } = require('./accountStore');
 const { fetchAccount } = require('./enkaClient');
 const { rateCurrentCharacter, rateVisibleAccount } = require('./liveAccountRating');
@@ -109,7 +111,7 @@ async function buildCharacterLeaderboard(guild, characterName) {
     || b.artifactQuality - a.artifactQuality,
   );
   const value = { characterName, rows: clean };
-  cache.set(cacheKey, { value, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(cache, cacheKey, { value, expiresAt: Date.now() + CACHE_TTL }, 30);
   return value;
 }
 
@@ -169,7 +171,7 @@ async function buildAccountScore(link, options = {}) {
 function cacheNeverlessLeaderboard(guild, board) {
   if (!guild?.id || !Array.isArray(board?.rows)) return;
   const value = { ...board, updatedAt: Date.now() };
-  cache.set(guild.id + ':account', { value, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(cache, guild.id + ':account', { value, expiresAt: Date.now() + CACHE_TTL }, 30);
   return value;
 }
 
