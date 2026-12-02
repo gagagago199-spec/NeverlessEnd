@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const CACHE_TTL = 75 * 1000;
 const API_BASE = 'https://akasha.cv/api';
 const userCache = new Map();
@@ -70,7 +72,7 @@ async function fetchUserRows(uid, options = {}) {
   if (!response.ok) throw new Error(`Akasha API HTTP ${response.status}`);
   const payload = await response.json();
   const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
-  userCache.set(key, { rows, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(userCache, key, { rows, expiresAt: Date.now() + CACHE_TTL }, 12);
   return rows;
 }
 
@@ -95,7 +97,7 @@ async function fetchProfilePlain(uid, forceRefresh = false) {
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ');
   })();
-  profileHtmlCache.set(id, { promise, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(profileHtmlCache, id, { promise, expiresAt: Date.now() + CACHE_TTL }, 5);
   try { return await promise; }
   catch (error) {
     if (profileHtmlCache.get(id)?.promise === promise) profileHtmlCache.delete(id);
@@ -122,7 +124,7 @@ async function fetchFromHtml(uid, characterName, options = {}) {
   const value = percentages.length
     ? { topPercent: round(Math.min(...percentages)), ranking: null, outOf: null, category: null, calculationId: null, leaderboardUrl: null }
     : null;
-  htmlCache.set(key, { value, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(htmlCache, key, { value, expiresAt: Date.now() + CACHE_TTL }, 80);
   return value;
 }
 
