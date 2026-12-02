@@ -104,10 +104,25 @@ async function fetchDiscordUidRecords(channel, botUserId) {
 async function ensureDataChannel(client, genshinChannelId) {
   const genshinChannel = client.channels.cache.get(genshinChannelId)
     || await client.channels.fetch(genshinChannelId).catch(() => null);
-  const guild = genshinChannel?.guild;
+  let guild = genshinChannel?.guild || null;
+  if (!guild) {
+    // Never lose access to existing persistent UID records merely because
+    // the original Genshin discussion channel was renamed or deleted.
+    const candidates = [...(client.guilds?.cache?.values() || [])];
+    const withStorage = candidates.filter((row) =>
+      row.channels.cache.some((channel) => channel.name === DATA_CHANNEL_NAME));
+    if (withStorage.length === 1) guild = withStorage[0];
+    else if (candidates.length === 1) guild = candidates[0];
+  }
   if (!guild) throw new Error('GENSHIN_GUILD_NOT_FOUND');
 
   let channel = guild.channels.cache.find((item) => item.type === ChannelType.GuildText && item.name === DATA_CHANNEL_NAME) || null;
+  if (!channel) {
+    // Channel caching may be incomplete immediately after reconnect.
+    await guild.channels.fetch().catch(() => null);
+    channel = guild.channels.cache.find((item) =>
+      item.type === ChannelType.GuildText && item.name === DATA_CHANNEL_NAME) || null;
+  }
   if (!channel) {
     channel = await guild.channels.create({
       name: DATA_CHANNEL_NAME,
