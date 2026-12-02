@@ -1,7 +1,7 @@
 'use strict';
 
 const { PermissionFlagsBits } = require('discord.js');
-const { getAllLinkedUsers } = require('./accountStore');
+const { getAllLinkedUsers, whenAccountStoreReady } = require('./accountStore');
 const { fetchAccount } = require('./enkaClient');
 const { rateVisibleAccount } = require('./liveAccountRating');
 const { accountScoreFromRated, cacheNeverlessLeaderboardFromAchievements } = require('./leaderboard');
@@ -126,17 +126,22 @@ async function syncRoleOwner(guild, roleName, winnerId, options = {}) {
 }
 
 async function linkedGuildUsers(guild) {
+  await whenAccountStoreReady();
   const links = getAllLinkedUsers();
   const rows = await mapLimit(links, 5, async (link) => {
     const member = guild.members.cache.get(String(link.discordUserId))
       || await guild.members.fetch(String(link.discordUserId)).catch(() => null);
     return member ? { ...link, member } : null;
   });
-  return rows.filter(Boolean);
+  return { users: rows.filter(Boolean), linkedCount: links.length };
 }
 
 async function collectState(guild) {
-  const users = await linkedGuildUsers(guild);
+  const { users, linkedCount } = await linkedGuildUsers(guild);
+  if (!linkedCount || !users.length) {
+    console.warn('[genshin-achievements] UID links or linked members are unavailable; preserving existing Top roles.');
+    return null;
+  }
   const accounts = await mapLimit(users, 2, async (link) => {
     const account = await fetchAccount(link.uid);
     const current = await rateVisibleAccount(link.uid, account);
@@ -151,9 +156,13 @@ async function collectState(guild) {
     };
   });
 
-  // Publish the scores already computed for automatic Top roles to the public
-  // leaderboard. Ranking requests can return immediately without N more API calls.
+  // Publish only successful scores; transient Enka failure cannot erase
+  // a previously useful public leaderboard.
   cacheNeverlessLeaderboardFromAchievements(guild, accounts.filter(Boolean), users);
+  if (accounts.some((row) => !row || !(row.accountScore > 0))) {
+    console.warn('[genshin-achievements] Some linked Showcases failed to rate; preserving Top roles until full scan succeeds.');
+    return null;
+  }
 
   const topByCharacter = new Map();
   const accountRows = [];
@@ -196,6 +205,9 @@ async function refreshAchievementRolesUnlocked(guild) {
   // collectState already fetches linked members individually. A full member
   // fetch here was caching the whole Discord guild at startup, exhausting heap.
   const state = await collectState(guild);
+  // Do not remove members' existing Top roles because Enka/Discord is
+  // temporarily down or UID recovery is still in progress.
+  if (!state) return false;
 
   const characterRows = [...state.topByCharacter.values()];
   await mapLimit(characterRows, 3, (winner) =>
@@ -273,6 +285,11 @@ async function syncCharacterAchievement(guild, board) {
 }
 
 async function syncNeverlessAchievement(guild, board) {
+  if (!board?.rows?.length ||
+    (Number.isFinite(board.attempted) && Number(board.succeeded) < Number(board.attempted))) {
+    console.warn('[genshin-achievements] Partial/empty ranking: keeping current Top Neverless role.');
+    return false;
+  }
   const winner = chooseAccountWinner(board?.rows || []);
   const synced = await syncRoleOwner(guild, NEVERLESS_ROLE, winner?.discordUserId || null, {
     createEmpty: Boolean(winner),
