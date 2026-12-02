@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const cheerio = require('cheerio');
 const { getCharacterNames, getWeaponNames, getArtifactNames } = require('./dataClient');
 
@@ -31,7 +33,7 @@ async function fetchHtml(url) {
   });
   if (!response.ok) throw new Error(`Game8 HTTP ${response.status}`);
   const html = await response.text();
-  pageCache.set(url, { html, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(pageCache, url, { html, expiresAt: Date.now() + CACHE_TTL }, 8);
   return html;
 }
 
@@ -74,7 +76,7 @@ async function discoverCharacterUrl(name) {
   }
 
   if (!best) throw new Error(`Game8 character page not found for ${name}`);
-  urlCache.set(key, { url: best.href, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(urlCache, key, { url: best.href, expiresAt: Date.now() + CACHE_TTL }, 48);
   return best.href;
 }
 
