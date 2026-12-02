@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const { KNOWN_CHARACTER_NAMES } = require('./characterAliases');
 
 const API = 'https://genshin-db-api.vercel.app/api/v5';
@@ -17,7 +19,7 @@ async function fetchJson(url, ttl = 10 * 60 * 1000) {
   });
   if (!response.ok) throw new Error(`Genshin data source returned HTTP ${response.status}`);
   const value = await response.json();
-  responseCache.set(url, { value, expiresAt: Date.now() + ttl });
+  storeWithLimit(responseCache, url, { value, expiresAt: Date.now() + ttl }, 32);
   return value;
 }
 
