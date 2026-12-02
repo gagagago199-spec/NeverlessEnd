@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const cheerio = require('cheerio');
 const { discoverCharacterUrl } = require('./game8Client');
 const { getCharacterNames } = require('./dataClient');
@@ -75,7 +77,7 @@ async function fetchHtml(url) {
   });
   if (!response.ok) throw new Error(`Game8 HTTP ${response.status}`);
   const html = await response.text();
-  cache.set(url, { html, expiresAt: Date.now() + CACHE_TTL });
+  storeWithLimit(cache, url, { html, expiresAt: Date.now() + CACHE_TTL }, 8);
   return html;
 }
 
