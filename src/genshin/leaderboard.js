@@ -2,7 +2,7 @@
 
 const { storeWithLimit } = require('./boundedCache');
 
-const { getAllLinkedUsers } = require('./accountStore');
+const { getAllLinkedUsers, whenAccountStoreReady } = require('./accountStore');
 const { fetchAccount } = require('./enkaClient');
 const { rateCurrentCharacter, rateVisibleAccount } = require('./liveAccountRating');
 const { formatStat } = require('./statProfile');
@@ -35,17 +35,30 @@ async function mapLimit(items, limit, mapper) {
 }
 
 async function linkedGuildUsers(guild) {
+  // Waiting for the private-channel UID recovery is essential on cold starts.
+  // A leaderboard built before this resolves can poison the cache with zero rows.
+  await whenAccountStoreReady();
   const links = getAllLinkedUsers();
   const rows = await mapLimit(links, 5, async (link) => {
-    const member = guild.members.cache.get(link.discordUserId)
-      || await guild.members.fetch(link.discordUserId).catch(() => null);
-    return member ? {
+    let member = guild.members.cache.get(link.discordUserId) || null;
+    if (!member) {
+      try { member = await guild.members.fetch(link.discordUserId); }
+      catch (error) {
+        const code = Number(error?.code ?? error?.rawError?.code);
+        // Discord confirms 10007 only for a user no longer in the guild.
+        // Transient Discord API errors must not hide an otherwise valid UID.
+        if (code === 10007) return null;
+        console.warn('[genshin-leaderboard] Could not look up a linked member:', error.message);
+      }
+    }
+    return {
       ...link,
       member,
-      displayName: member.displayName || member.user?.globalName || member.user?.username || link.discordUserId,
-    } : null;
+      displayName: member?.displayName || member?.user?.globalName ||
+        member?.user?.username || link.discordUserId,
+    };
   });
-  return rows.filter(Boolean);
+  return { users: rows.filter(Boolean), linkedCount: links.length };
 }
 
 function topPercent(value) {
@@ -85,7 +98,7 @@ async function buildCharacterLeaderboard(guild, characterName) {
 
   // An explicit leaderboard request is a refresh action: read every linked UID's
   // current Showcase and current Akasha placement. Manual character rating is not required.
-  const users = await linkedGuildUsers(guild);
+  const { users } = await linkedGuildUsers(guild);
   const rows = await mapLimit(users.slice(0, 60), 3, async (link) => {
     const account = await fetchAccount(link.uid, { forceRefresh: true });
     const rated = await rateCurrentCharacter(link.uid, account, characterName, { forceAkashaRefresh: true });
@@ -182,6 +195,9 @@ function cacheNeverlessLeaderboardFromAchievements(guild, accounts, users) {
   if (!guild?.id || !Array.isArray(accounts) || !Array.isArray(users)) return null;
   const names = new Map(users.map((link) => [String(link.discordUserId), link.displayName]));
   const valid = accounts.filter((row) => row && row.accountScore > 0);
+  // An offline Enka request or not-yet-restored UID store is not proof that
+  // members unlinked. Never overwrite a valid leaderboard with an empty one.
+  if (!valid.length) return getCachedNeverlessLeaderboard(guild, { allowStale: true });
   const rows = valid.map((row) => {
     const scored = accountScoreFromRated(row.rated || []);
     return {
@@ -198,9 +214,11 @@ function cacheNeverlessLeaderboardFromAchievements(guild, accounts, users) {
       })),
     };
   }).sort((a, b) => b.accountScore - a.accountScore || b.averageBuild - a.averageBuild);
+  const previous = getCachedNeverlessLeaderboard(guild, { allowStale: true });
+  if (previous?.rows?.length > rows.length) return previous;
   return cacheNeverlessLeaderboard(guild, {
     rows, source: 'achievement-sync',
-    attempted: users.length, succeeded: valid.length,
+    attempted: users.length, linkedCount: users.length, succeeded: valid.length,
   });
 }
 
@@ -219,16 +237,28 @@ function buildNeverlessLeaderboard(guild, options = {}) {
   if (accountBuilds.has(id)) return accountBuilds.get(id);
 
   const task = (async () => {
-    const users = await linkedGuildUsers(guild);
+    const { users, linkedCount } = await linkedGuildUsers(guild);
+    if (!linkedCount) return {
+      rows: [], source: 'uid-store', linkedCount: 0, attempted: 0, succeeded: 0,
+    };
     // The same rated build formula is used for rankings and achievement roles.
     // Do not bypass all Enka/Akasha caches on every leaderboard request.
     const rows = await mapLimit(users, 3, (link) =>
       buildAccountScore(link, { forceRefresh: Boolean(options.forceRefresh) }));
     const clean = rows.filter(Boolean).sort((a, b) =>
       b.accountScore - a.accountScore || b.averageBuild - a.averageBuild);
+    // Keep valid rankings on transient API failures; never cache an empty
+    // result for ten minutes simply because Showcases are temporarily down.
+    const previous = getCachedNeverlessLeaderboard(guild, { allowStale: true });
+    if (!clean.length || (previous?.rows?.length > clean.length)) {
+      return previous?.rows?.length ? previous : {
+        rows: [], source: 'live-showcase', linkedCount,
+        attempted: users.length, succeeded: 0,
+      };
+    }
     return cacheNeverlessLeaderboard(guild, {
       rows: clean, source: 'live-showcase',
-      attempted: users.length, succeeded: clean.length,
+      linkedCount, attempted: users.length, succeeded: clean.length,
     });
   })();
 
@@ -253,7 +283,15 @@ function formatCharacterLeaderboard(board, lang = 'ar') {
 
 function formatNeverlessLeaderboard(board, lang = 'ar') {
   const ar = lang === 'ar';
-  if (!board.rows.length) return ar ? 'ما فيه حسابات مربوطة كفاية لبناء الترتيب.' : 'Not enough linked accounts to build the leaderboard.';
+  if (!board.rows.length) {
+    const count = Number(board.linkedCount ?? board.attempted ?? 0);
+    if (count > 0) return ar
+      ? `فيه **${count} حساب UID مربوط**، لكن ما قدرت أحسب تقييمات Showcase حالياً. الروابط ما انحذفت؛ جرّب الترتيب بعد ما تتوفر بيانات Enka.`
+      : `Found **${count} linked UIDs**, but could not rate their Showcases right now. The links were not removed.`;
+    return ar
+      ? 'ما ظهرت روابط UID في التخزين المحمّل حالياً. هذا ما يعني أنها انحذفت؛ لازم نراجع مزامنة قناة neverless-data.'
+      : 'No linked UIDs found in the loaded store. This does not prove the records were deleted; check neverless-data sync.';
+  }
   const lines = [`**${ar ? 'ترتيب Neverless' : 'Neverless Account Leaderboard'}**`];
   board.rows.slice(0, 10).forEach((row, index) => {
     lines.push(`${index + 1}. <@${row.discordUserId}> — **${row.accountScore}% Neverless**`);
