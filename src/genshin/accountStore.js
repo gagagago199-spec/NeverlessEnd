@@ -15,6 +15,9 @@ let writeQueue = Promise.resolve();
 let discordChannel = null;
 let recordMessageIds = new Map();
 let readyPromise = Promise.resolve();
+let recoveryContext = null;
+let lastInitAttempt = 0;
+let lastInitFailed = false;
 
 function ensureLoaded() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -148,6 +151,8 @@ async function persistUserRecord(discordUserId) {
 }
 
 async function initDiscordPersistence(client, genshinChannelId) {
+  recoveryContext = { client, genshinChannelId };
+  lastInitAttempt = Date.now();
   readyPromise = (async () => {
     try {
       const channel = await ensureDataChannel(client, genshinChannelId);
@@ -180,10 +185,13 @@ async function initDiscordPersistence(client, genshinChannelId) {
       }
 
       await writeLocal();
+      lastInitFailed = false;
       console.log(`[genshin-store] Persistent UID store ready with ${Object.keys(state.users).length} linked users.`);
     } catch (error) {
+      lastInitFailed = true;
       discordChannel = null;
-      console.warn(`[genshin-store] Discord persistence unavailable; using local fallback: ${error.message}`);
+      // Never wipe local links or treat a failed Discord scan as zero users.
+      console.warn(`[genshin-store] Discord persistence unavailable; preserving local links and retrying: ${error.message}`);
     }
   })();
   return readyPromise;
@@ -191,6 +199,11 @@ async function initDiscordPersistence(client, genshinChannelId) {
 
 async function whenAccountStoreReady() {
   await readyPromise;
+  // Transient Discord failures can occur at cold boot; reattempt safely on
+  // subsequent ranking/UID requests instead of staying empty until restart.
+  if (lastInitFailed && recoveryContext && Date.now() - lastInitAttempt >= 30_000) {
+    await initDiscordPersistence(recoveryContext.client, recoveryContext.genshinChannelId);
+  }
 }
 
 function getLinkedUid(discordUserId) {
