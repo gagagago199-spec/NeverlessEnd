@@ -1,5 +1,7 @@
 'use strict';
 
+const { storeWithLimit } = require('./boundedCache');
+
 const { applyKnownComputedStats } = require('./computedStats');
 
 let client = null;
@@ -29,7 +31,7 @@ async function fetchAccount(uid, options = {}) {
   if (!forceRefresh && cached?.expiresAt > Date.now()) return cached.account;
   const account = await getClient().fetchUser(value);
   const ttl = Number.isFinite(account?.ttl) && account.ttl > 0 ? account.ttl : 60;
-  accountCache.set(value, { account, expiresAt: Date.now() + Math.min(ttl, 300) * 1000 });
+  storeWithLimit(accountCache, value, { account, expiresAt: Date.now() + Math.min(ttl, 300) * 1000 }, 8);
   return account;
 }
 
