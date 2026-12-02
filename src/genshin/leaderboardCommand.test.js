@@ -28,6 +28,14 @@ async function main() {
   assert.ok(board.updatedAt > 0);
   assert.equal(board.source, 'achievement-sync');
   assert.ok(JSON.stringify(board).length < 2400, 'Neverless ranking must not retain the full guides/snapshots');
+  // Temporary Enka failure during hourly achievement refresh must not replace
+  // previously successful rankings with a fake "no linked accounts" answer.
+  const zero = cacheNeverlessLeaderboardFromAchievements(guild, [], users);
+  assert.equal(zero.rows.length, 2);
+  assert.equal(getCachedNeverlessLeaderboard(guild).rows.length, 2);
+  const partial = cacheNeverlessLeaderboardFromAchievements(guild, [accounts[1]], users);
+  assert.equal(partial.rows.length, 2, 'A partial refresh must not hide valid saved rankings');
+
 
   let outbound;
   const reply = {
