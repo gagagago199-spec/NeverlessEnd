@@ -8,7 +8,7 @@ const { DATA_DIR } = require('../store');
 const FILE = path.join(DATA_DIR, 'genshin-users.json');
 const DATA_CHANNEL_NAME = 'neverless-data';
 const RECORD_PREFIX = 'NLUID1|';
-const MAX_SCAN_MESSAGES = 5000;
+const MAX_SCAN_MESSAGES = 20000; // Old UID records may be beyond 5,000 shared data messages.
 
 let state = { users: {} };
 let writeQueue = Promise.resolve();
@@ -55,17 +55,47 @@ function recordContent(discordUserId, uid, updatedAt, uidLocked = false) {
   return `${RECORD_PREFIX}${discordUserId}|${uid}|${updatedAt || new Date().toISOString()}|${uidLocked ? '1' : '0'}`;
 }
 
-async function fetchAllMessages(channel) {
-  const out = [];
+async function fetchDiscordUidRecords(channel, botUserId) {
+  // The private channel holds activity, Hall, lobby and news records too.
+  // Do not keep thousands of unrelated messages in memory or mistake a
+  // Discord API failure for an empty source of truth.
+  const remote = {};
+  const ids = new Map();
+  let scanned = 0;
   let before;
-  while (out.length < MAX_SCAN_MESSAGES) {
-    const batch = await channel.messages.fetch({ limit: 100, before }).catch(() => null);
+  while (scanned < MAX_SCAN_MESSAGES) {
+    const batch = await channel.messages.fetch({
+      limit: 100, ...(before ? { before } : {}),
+    });
     if (!batch?.size) break;
-    out.push(...batch.values());
-    before = batch.last()?.id;
+    scanned += batch.size;
+    for (const message of batch.values()) {
+      if (message.author?.id !== botUserId) continue;
+      const parsed = parseRecord(message.content);
+      if (!parsed) continue;
+      const previous = remote[parsed.discordUserId];
+      const currentTime = Date.parse(parsed.updatedAt || '') || Number(message.createdTimestamp) || 0;
+      const previousTime = Date.parse(previous?.updatedAt || '') || previous?.createdTimestamp || 0;
+      if (!previous || currentTime >= previousTime) {
+        remote[parsed.discordUserId] = {
+          uid: parsed.uid,
+          uidLocked: Boolean(parsed.uidLocked),
+          updatedAt: parsed.updatedAt || new Date(message.createdTimestamp || Date.now()).toISOString(),
+          createdTimestamp: Number(message.createdTimestamp) || 0,
+        };
+        ids.set(parsed.discordUserId, message.id);
+      }
+    }
     if (batch.size < 100) break;
+    before = batch.last?.()?.id || [...batch.values()].at(-1)?.id;
+    if (!before) break;
   }
-  return out;
+  if (scanned >= MAX_SCAN_MESSAGES) {
+    console.warn('[genshin-store] UID history reached the scan limit; records older than the window may still exist.');
+  }
+  console.log('[genshin-store] Read ' + scanned + ' private data messages; found ' +
+    Object.keys(remote).length + ' persisted UID links.');
+  return { remote, ids };
 }
 
 async function ensureDataChannel(client, genshinChannelId) {
@@ -120,28 +150,11 @@ async function persistUserRecord(discordUserId) {
 async function initDiscordPersistence(client, genshinChannelId) {
   readyPromise = (async () => {
     try {
-      discordChannel = await ensureDataChannel(client, genshinChannelId);
-      recordMessageIds = new Map();
-      const messages = await fetchAllMessages(discordChannel);
-      const remote = {};
-
-      for (const message of messages) {
-        if (message.author?.id !== client.user.id) continue;
-        const parsed = parseRecord(message.content);
-        if (!parsed) continue;
-        const previous = remote[parsed.discordUserId];
-        const currentTime = Date.parse(parsed.updatedAt || '') || Number(message.createdTimestamp) || 0;
-        const previousTime = Date.parse(previous?.updatedAt || '') || previous?.createdTimestamp || 0;
-        if (!previous || currentTime >= previousTime) {
-          remote[parsed.discordUserId] = {
-            uid: parsed.uid,
-            uidLocked: Boolean(parsed.uidLocked),
-            updatedAt: parsed.updatedAt || new Date(message.createdTimestamp).toISOString(),
-            createdTimestamp: Number(message.createdTimestamp) || 0,
-          };
-          recordMessageIds.set(parsed.discordUserId, message.id);
-        }
-      }
+      const channel = await ensureDataChannel(client, genshinChannelId);
+      const { remote, ids } = await fetchDiscordUidRecords(channel, client.user.id);
+      // Switch to the verified source only after all history requests succeed.
+      discordChannel = channel;
+      recordMessageIds = ids;
 
       // Discord is the persistent source of truth after a deploy. Existing local data is
       // kept only for users that have not been migrated to the Discord-backed store yet.
@@ -248,4 +261,5 @@ module.exports = {
   unlinkUid,
   initDiscordPersistence,
   whenAccountStoreReady,
+  fetchDiscordUidRecords,
 };
